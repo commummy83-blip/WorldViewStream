@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #090b0e;
+    color: #f4f5f7;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes wayfinder-speed-streaks {
+  0% {
+    transform: scale(1.01) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.06) rotate(0.6deg);
+  }
+  100% {
+    transform: scale(1.01) rotate(0deg);
+  }
+}
+
+.wayfinder-motion-streaks {
+  background-image: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    transparent 0deg,
+    rgba(244, 245, 247, 0.11) 1.4deg,
+    transparent 3.2deg 9.5deg,
+    rgba(229, 154, 56, 0.06) 11deg,
+    transparent 12.5deg 15deg
+  );
+  -webkit-mask-image: radial-gradient(
+    ellipse at center,
+    transparent 44%,
+    rgba(0, 0, 0, 0.45) 70%,
+    #000 100%
+  );
+  mask-image: radial-gradient(
+    ellipse at center,
+    transparent 44%,
+    rgba(0, 0, 0, 0.45) 70%,
+    #000 100%
+  );
+  animation: wayfinder-speed-streaks 0.36s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wayfinder-motion-streaks {
+    animation: none;
+  }
+}
+

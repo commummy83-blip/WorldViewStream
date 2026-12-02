@@ -1,0 +1,6 @@
+{
+  "name": "Wayfinder",
+  "description": "Playable world explorer where you describe a scene or upload a photo and navigate it live with WASD and camera controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
