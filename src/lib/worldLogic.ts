@@ -346,7 +346,7 @@ export function buildWorldSetupPayload(params: {
       return {
         ok: false,
         byteSize: rawBytes,
-        error: `Reference image is ${(rawBytes / 1024).toFixed(1)} KB after encoding, exceeding the 45 KB WebRTC limit.`,
+        error: `Reference image is ${(rawBytes / 1024).toFixed(1)} KB after encoding, exceeding the 45 KB photo seed limit.`,
       };
     }
 
@@ -363,7 +363,7 @@ export function buildWorldSetupPayload(params: {
     return {
       ok: false,
       byteSize,
-      error: `World setup payload (${(byteSize / 1024).toFixed(1)} KB) exceeds the 64 KB WebRTC DataChannel limit.`,
+      error: `World setup payload (${(byteSize / 1024).toFixed(1)} KB) exceeds the 64 KB scene payload limit.`,
     };
   }
 

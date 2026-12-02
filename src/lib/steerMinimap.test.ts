@@ -5,6 +5,7 @@ import {
   createInitialSteerMinimapState,
   parseSteerCommand,
   stepMinimapMovement,
+  syncMinimapFromExplorer,
 } from './steerMinimap';
 import type { GenieKeyInput } from './worldLogic';
 
@@ -46,4 +47,13 @@ test('stepMinimapMovement integrates held WASD and arrow keys', () => {
   state = stepMinimapMovement(state, keys, 0.1);
   assert.ok(state.headingRad > 0);
   assert.ok(state.z < 0);
+});
+
+test('syncMinimapFromExplorer tracks real 3D explorer coordinates and heading', () => {
+  let state = createInitialSteerMinimapState();
+  state = syncMinimapFromExplorer(state, { relX: 2.5, relZ: -4.0, headingRad: Math.PI / 2 });
+  assert.equal(state.x, 2.5);
+  assert.equal(state.z, -4.0);
+  assert.ok(Math.abs(state.headingRad - Math.PI / 2) < 0.001);
+  assert.equal(state.trail.length, 2);
 });

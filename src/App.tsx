@@ -13,11 +13,7 @@ import {
   type WorldGameBlueprint,
 } from './game/worldPalette';
 import { sampleSceneRegionsFromUrl } from './game/sceneEntities';
-import {
-  requestGenieEphemeralSession,
-  startGenieWorld,
-  type GenieWorldSessionHandle,
-} from './lib/genieClient';
+import type { ExplorerTelemetrySnapshot } from './game/WorldExplorerEngine';
 import {
   prepareReferenceImageFromFile,
   prepareReferenceImageFromUrl,
@@ -56,25 +52,9 @@ import {
   applySteerCommandToMinimap,
   createInitialSteerMinimapState,
   stepMinimapMovement,
+  syncMinimapFromExplorer,
   type SteerMinimapState,
 } from './lib/steerMinimap';
-
-function captureLiveVideoFrame(video: HTMLVideoElement | null): string | null {
-  if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
-    return null;
-  }
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = 640;
-    canvas.height = 360;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.85);
-  } catch {
-    return null;
-  }
-}
 
 export default function App() {
   const [selectedPreset, setSelectedPreset] = useState<WorldPreset>(CURATED_WORLDS[0]);
@@ -89,6 +69,7 @@ export default function App() {
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const [phase, setPhase] = useState<ExplorerPhase>('title');
+  const [explorerBlueprint, setExplorerBlueprint] = useState<WorldGameBlueprint | null>(null);
   const [activeBlueprint, setActiveBlueprint] = useState<WorldGameBlueprint | null>(null);
   const [autostartGameMode, setAutostartGameMode] = useState(false);
 
@@ -98,15 +79,17 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [activeKeys, setActiveKeys] = useState<Set<GenieKeyInput>>(() => new Set());
   const [activeSteerLabel, setActiveSteerLabel] = useState<string | null>(null);
+  const [lastSteerCommand, setLastSteerCommand] = useState<{ seq: number; text: string } | null>(
+    null,
+  );
   const [minimapState, setMinimapState] = useState<SteerMinimapState>(() =>
     createInitialSteerMinimapState(),
   );
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const sessionRef = useRef<GenieWorldSessionHandle | null>(null);
   const heldKeysRef = useRef<Set<GenieKeyInput>>(new Set());
   const isTypingSteerRef = useRef(false);
   const launchSequenceRef = useRef(0);
+  const steerSequenceRef = useRef(0);
   const phaseRef = useRef<ExplorerPhase>(phase);
   phaseRef.current = phase;
 
@@ -118,79 +101,45 @@ export default function App() {
   }, [phase, activeBlueprint]);
 
   const releaseAllKeys = useCallback(() => {
-    const currentlyHeld = Array.from(heldKeysRef.current);
-    if (currentlyHeld.length === 0) return;
+    if (heldKeysRef.current.size === 0) return;
     heldKeysRef.current.clear();
     setActiveKeys(new Set());
-    for (const input of currentlyHeld) {
-      void sessionRef.current?.sendKey('key_up', input);
-    }
   }, []);
 
   const stopActiveSession = useCallback(
     async (nextPhase: ExplorerPhase) => {
       launchSequenceRef.current += 1;
       releaseAllKeys();
-      const handle = sessionRef.current;
-      sessionRef.current = null;
-      if (handle) {
-        await handle.stop();
-      }
       setPhase(nextPhase);
     },
     [releaseAllKeys],
   );
 
-  // Guarantee session.complete() on unmount
-  useEffect(() => {
-    return () => {
-      launchSequenceRef.current += 1;
-      const handle = sessionRef.current;
-      sessionRef.current = null;
-      if (handle) {
-        void handle.stop();
-      }
-    };
-  }, []);
-
-  // Countdown timer while playing (120s cap)
+  // Elapsed exploration clock (cycles In-Game Time smoothly without artificial session cutoff)
   useEffect(() => {
     if (phase !== 'playing' || activeBlueprint) return;
     const interval = window.setInterval(() => {
-      setRemainingSeconds((prev) => {
-        if (prev <= 1) {
-          void stopActiveSession('ended');
-          return 0;
-        }
-        return prev - 1;
-      });
-      setElapsedSeconds((prev) => Math.min(SESSION_MAX_SECONDS, prev + 1));
+      setElapsedSeconds((prev) => prev + 1);
+      setRemainingSeconds((prev) => (prev > 1 ? prev - 1 : SESSION_MAX_SECONDS));
     }, 1000);
-    return () => window.clearInterval(interval);
-  }, [phase, activeBlueprint, stopActiveSession]);
-
-  // Update mini-map & compass dead-reckoning while movement or camera-turn keys are held
-  useEffect(() => {
-    if (phase !== 'playing' || activeBlueprint) return;
-    const interval = window.setInterval(() => {
-      if (heldKeysRef.current.size === 0) return;
-      setMinimapState((prev) => stepMinimapMovement(prev, heldKeysRef.current, 0.05));
-    }, 50);
     return () => window.clearInterval(interval);
   }, [phase, activeBlueprint]);
 
+  const handleExplorerTelemetry = useCallback((snapshot: ExplorerTelemetrySnapshot) => {
+    setMinimapState((prev) => syncMinimapFromExplorer(prev, snapshot));
+  }, []);
+
   const handleSteerWorld = useCallback(async (text: string, label?: string) => {
-    const handle = sessionRef.current;
-    if (!handle) return false;
-    const sent = await handle.steerWorld(text);
-    if (sent) {
-      setMinimapState((prev) => applySteerCommandToMinimap(prev, text, label));
-      setActiveSteerLabel(label || text);
-      window.setTimeout(() => {
-        setActiveSteerLabel((current) => (current === (label || text) ? null : current));
-      }, 2200);
-    }
-    return sent;
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    steerSequenceRef.current += 1;
+    setLastSteerCommand({ seq: steerSequenceRef.current, text: trimmed });
+    setMinimapState((prev) => applySteerCommandToMinimap(prev, trimmed, label));
+    setActiveSteerLabel(label || trimmed);
+    window.setTimeout(() => {
+      setActiveSteerLabel((current) => (current === (label || trimmed) ? null : current));
+    }, 2200);
+    return true;
   }, []);
 
   const worldTitle = referenceImage && prompt === ''
@@ -243,13 +192,12 @@ export default function App() {
   }, []);
 
   const handleGenerate3DGame = useCallback(
-    async (autostart = false, recordHistory = true) => {
+    async (autostart = false, recordHistory = true, capturedViewUrl?: string | null) => {
       setIsBuildingGame(true);
       try {
-        const capturedFrame = captureLiveVideoFrame(videoRef.current);
-        const sourceImageUrl = capturedFrame || previewBackdropUrl;
+        const sourceImageUrl = capturedViewUrl || previewBackdropUrl;
 
-        if (sessionRef.current) {
+        if (phaseRef.current === 'playing') {
           await stopActiveSession('ended');
         }
 
@@ -317,6 +265,7 @@ export default function App() {
     setErrorMessage(null);
     setRemainingSeconds(SESSION_MAX_SECONDS);
     setElapsedSeconds(0);
+    setLastSteerCommand(null);
     setMinimapState(createInitialSteerMinimapState());
     setPhase('connecting');
 
@@ -327,40 +276,24 @@ export default function App() {
     const seq = ++launchSequenceRef.current;
 
     try {
-      const { interactionId, authToken } = await requestGenieEphemeralSession();
+      const effectivePrompt = setupResult.payload.world_prompt.text;
+      const biome = inferBiomeFromPrompt(effectivePrompt, selectedPreset.id);
+      const [sampledPalette, imageRegions] = await Promise.all([
+        sampleImagePaletteFromUrl(previewBackdropUrl, biome),
+        sampleSceneRegionsFromUrl(previewBackdropUrl),
+      ]);
       if (seq !== launchSequenceRef.current) return;
 
-      const videoEl = videoRef.current;
-      if (!videoEl) {
-        throw new Error('Video display surface did not mount in time.');
-      }
-
-      const handle = await startGenieWorld({
-        videoEl,
-        interactionId,
-        authToken,
-        worldSetup: setupResult.payload,
-        onError: (msg) => {
-          if (seq !== launchSequenceRef.current) return;
-          releaseAllKeys();
-          sessionRef.current = null;
-          setErrorMessage(msg);
-          setPhase('error');
-        },
-        onEnded: () => {
-          if (seq !== launchSequenceRef.current) return;
-          releaseAllKeys();
-          sessionRef.current = null;
-          setPhase((prev) => (prev === 'error' ? 'error' : 'ended'));
-        },
+      const blueprint = buildBlueprintFromInputs({
+        prompt: effectivePrompt,
+        imageUrl: previewBackdropUrl,
+        presetId: selectedPreset.id,
+        worldTitle,
+        sampledPalette,
+        imageRegions,
       });
 
-      if (seq !== launchSequenceRef.current) {
-        await handle.stop();
-        return;
-      }
-
-      sessionRef.current = handle;
+      setExplorerBlueprint(blueprint);
       setPhase('playing');
     } catch (err) {
       if (seq !== launchSequenceRef.current) return;
@@ -373,7 +306,6 @@ export default function App() {
     prompt,
     recordRecentWorld,
     referenceImage,
-    releaseAllKeys,
     selectedPreset.id,
     worldTitle,
   ]);
@@ -434,7 +366,6 @@ export default function App() {
         const snapshotKeys = new Set(heldKeysRef.current);
         setActiveKeys(snapshotKeys);
         setMinimapState((prev) => stepMinimapMovement(prev, snapshotKeys, 0.03));
-        void sessionRef.current?.sendKey('key_down', genieInput);
         return;
       }
 
@@ -456,7 +387,6 @@ export default function App() {
       if (!heldKeysRef.current.has(genieInput)) return;
       heldKeysRef.current.delete(genieInput);
       setActiveKeys(new Set(heldKeysRef.current));
-      void sessionRef.current?.sendKey('key_up', genieInput);
     };
 
     const handleVisibility = () => {
@@ -553,14 +483,12 @@ export default function App() {
     const snapshotKeys = new Set(heldKeysRef.current);
     setActiveKeys(snapshotKeys);
     setMinimapState((prev) => stepMinimapMovement(prev, snapshotKeys, 0.03));
-    void sessionRef.current?.sendKey('key_down', input);
   };
 
   const handleVirtualKeyUp = (input: GenieKeyInput) => {
     if (!heldKeysRef.current.has(input)) return;
     heldKeysRef.current.delete(input);
     setActiveKeys(new Set(heldKeysRef.current));
-    void sessionRef.current?.sendKey('key_up', input);
   };
 
   const galleryModal = isGalleryOpen ? (
@@ -631,7 +559,9 @@ export default function App() {
     <>
       <WorldViewportHud
         phase={phase}
-        videoRef={videoRef}
+        explorerBlueprint={explorerBlueprint}
+        onExplorerTelemetry={handleExplorerTelemetry}
+        lastSteerCommand={lastSteerCommand}
         worldTitle={worldTitle}
         promptUsed={prompt}
         previewBackdropUrl={previewBackdropUrl}
@@ -647,7 +577,9 @@ export default function App() {
         onCancelConnecting={() => void stopActiveSession('title')}
         onRetryWorld={() => void launchWorld()}
         onReturnToStudio={() => void stopActiveSession('title')}
-        onGenerate3DGame={() => void handleGenerate3DGame(false, true)}
+        onGenerate3DGame={(capturedViewUrl) =>
+          void handleGenerate3DGame(false, true, capturedViewUrl)
+        }
         onVirtualKeyDown={handleVirtualKeyDown}
         onVirtualKeyUp={handleVirtualKeyUp}
         onSteerWorld={(text) => handleSteerWorld(text)}

@@ -139,7 +139,7 @@ export function WorldStudio({
 
           <div className="flex items-center gap-3">
             <span className="hidden text-xs text-[#A3AAB5] sm:inline">
-              720p Live World · 120s Session
+              Interactive 3D Explorer · No API Key Needed
             </span>
             <button
               type="button"
@@ -165,7 +165,7 @@ export function WorldStudio({
               Step inside any scene or photograph.
             </h1>
             <p className="mt-3 max-w-xl text-base leading-relaxed text-[#B6BEC9]">
-              Describe a continuous first-person world or drop in a reference photo, then walk and look around live.
+              Describe a first-person world or drop in a reference photo, then walk around live in 3D or generate a game from the view.
             </p>
 
             <div className="mt-6 space-y-4">
@@ -373,8 +373,8 @@ export function WorldStudio({
               </div>
               <p className="text-xs text-[#9BA3B0]">
                 {referenceImage
-                  ? 'Image seed ready — stream live or generate an interactive first-person 3D game.'
-                  : 'Stream the live world or generate a playable first-person 3D game from this scene.'}
+                  ? 'Image seed ready — explore live in 3D or generate an interactive first-person 3D game.'
+                  : 'Explore freely in 3D or generate a playable first-person 3D game from this scene.'}
               </p>
             </div>
           </section>
@@ -462,7 +462,7 @@ export function WorldStudio({
 
         {/* Flat borderless bottom control hint */}
         <footer className="border-t border-white/10 pt-4 text-xs text-[#8F98A6]">
-          WASD Move · Arrow Keys Look · E / Q / R / Space Shift Atmosphere · Esc Exit World
+          WASD Move · Arrow Keys / Drag Look · E / Q / R / Space Shift Atmosphere · Esc Exit World
         </footer>
       </div>
     </main>

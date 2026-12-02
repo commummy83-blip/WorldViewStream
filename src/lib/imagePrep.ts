@@ -153,6 +153,6 @@ async function encodeCroppedImage(
   }
 
   throw new Error(
-    'Unable to compress this photo below 45 KB for WebRTC transmission. Try a simpler photo.',
+    'Unable to compress this photo below 45 KB for scene seeding. Try a simpler photo.',
   );
 }

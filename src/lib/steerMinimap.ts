@@ -179,3 +179,32 @@ export function stepMinimapMovement(
     trail: nextTrail,
   };
 }
+
+export function syncMinimapFromExplorer(
+  state: SteerMinimapState,
+  telemetry: { relX: number; relZ: number; headingRad: number },
+): SteerMinimapState {
+  const clamped = clampToWorld(telemetry.relX, telemetry.relZ);
+  const last = state.trail[state.trail.length - 1];
+  const distFromLast = last ? Math.hypot(clamped.x - last.x, clamped.z - last.z) : 999;
+
+  const nextTrail =
+    distFromLast >= 1.6
+      ? [
+          ...state.trail,
+          {
+            x: Number(clamped.x.toFixed(2)),
+            z: Number(clamped.z.toFixed(2)),
+            kind: 'move' as const,
+          },
+        ].slice(-MAX_TRAIL_POINTS)
+      : state.trail;
+
+  return {
+    ...state,
+    x: clamped.x,
+    z: clamped.z,
+    headingRad: telemetry.headingRad,
+    trail: nextTrail,
+  };
+}

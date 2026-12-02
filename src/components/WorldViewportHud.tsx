@@ -38,6 +38,11 @@ import {
   type SteerMinimapState,
 } from '../lib/steerMinimap';
 import {
+  WorldExplorerEngine,
+  type ExplorerTelemetrySnapshot,
+} from '../game/WorldExplorerEngine';
+import type { WorldGameBlueprint } from '../game/worldPalette';
+import {
   composeVideoFilter,
   computeMotionBlurState,
 } from '../lib/hudNavigation';
@@ -51,7 +56,10 @@ export type ExplorerPhase = 'title' | 'connecting' | 'playing' | 'ended' | 'erro
 
 interface WorldViewportHudProps {
   phase: ExplorerPhase;
-  videoRef: React.RefObject<HTMLVideoElement | null>;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
+  explorerBlueprint?: WorldGameBlueprint | null;
+  onExplorerTelemetry?: (snapshot: ExplorerTelemetrySnapshot) => void;
+  lastSteerCommand?: { seq: number; text: string } | null;
   worldTitle: string;
   promptUsed: string;
   previewBackdropUrl: string;
@@ -67,7 +75,7 @@ interface WorldViewportHudProps {
   onCancelConnecting: () => void;
   onRetryWorld: () => void;
   onReturnToStudio: () => void;
-  onGenerate3DGame: () => void;
+  onGenerate3DGame: (capturedViewUrl?: string | null) => void;
   onVirtualKeyDown: (input: GenieKeyInput) => void;
   onVirtualKeyUp: (input: GenieKeyInput) => void;
   onSteerWorld: (text: string) => Promise<boolean>;
@@ -123,12 +131,14 @@ function KeyCap({
 export function WorldViewportHud({
   phase,
   videoRef,
+  explorerBlueprint = null,
+  onExplorerTelemetry,
+  lastSteerCommand = null,
   worldTitle,
   promptUsed,
   previewBackdropUrl,
   worldMood = 'natural',
   minimapState,
-  remainingSeconds,
   elapsedSeconds,
   activeKeys,
   quickSteers,
@@ -154,8 +164,14 @@ export function WorldViewportHud({
   const [showControls, setShowControls] = useState(false);
   const [activeSoundscape, setActiveSoundscape] = useState<SoundscapeId>('off');
   const [activeParticleEffect, setActiveParticleEffect] = useState<ParticleEffectId>('off');
+  const [explorerCollision, setExplorerCollision] = useState<string | null>(null);
   const soundscapeRef = useRef<AmbientSoundscapeEngine | null>(null);
   const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const explorerMountRef = useRef<HTMLDivElement | null>(null);
+  const explorerEngineRef = useRef<WorldExplorerEngine | null>(null);
+  const telemetryCallbackRef = useRef(onExplorerTelemetry);
+  telemetryCallbackRef.current = onExplorerTelemetry;
+  const lastCapturedViewRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<ExplorerPhase>(phase);
   const inGameClock = formatInGameClock(elapsedSeconds);
   const moodPreset = getWorldMoodPreset(worldMood);
@@ -166,6 +182,44 @@ export function WorldViewportHud({
     activeSteerLabel,
   });
   const videoFilter = composeVideoFilter(moodPreset.cssFilter, motionState);
+
+  // Mount local Three.js WorldExplorerEngine once per active session blueprint
+  useEffect(() => {
+    const container = explorerMountRef.current;
+    if (!container || phase !== 'playing' || !explorerBlueprint) return;
+
+    const engine = new WorldExplorerEngine(container, explorerBlueprint, (snapshot) => {
+      setExplorerCollision(snapshot.collidedWith);
+      telemetryCallbackRef.current?.(snapshot);
+    });
+    explorerEngineRef.current = engine;
+    engine.setMuted(isMuted);
+
+    return () => {
+      lastCapturedViewRef.current = engine.captureFrameDataUrl();
+      explorerEngineRef.current = null;
+      setExplorerCollision(null);
+      engine.dispose();
+    };
+    // Intentionally omit activeKeys/isMuted/elapsedSeconds so HUD updates never rebuild WebGL
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, explorerBlueprint]);
+
+  // Sync live keyboard & virtual KeyCap input to WorldExplorerEngine
+  useEffect(() => {
+    explorerEngineRef.current?.setActiveKeys(activeKeys);
+  }, [activeKeys]);
+
+  // Sync elapsed In-Game Time to WorldExplorerEngine atmosphere
+  useEffect(() => {
+    explorerEngineRef.current?.setElapsedSeconds(elapsedSeconds);
+  }, [elapsedSeconds]);
+
+  // Apply keyboard quick-steers and live steer prompts to WorldExplorerEngine
+  useEffect(() => {
+    if (!lastSteerCommand) return;
+    explorerEngineRef.current?.applySteerCommand(lastSteerCommand.text);
+  }, [lastSteerCommand]);
 
   // Clean up Web Audio soundscape engine on unmount
   useEffect(() => {
@@ -180,6 +234,7 @@ export function WorldViewportHud({
   // Sync mute state
   useEffect(() => {
     soundscapeRef.current?.setMuted(isMuted);
+    explorerEngineRef.current?.setMuted(isMuted);
   }, [isMuted]);
 
   // Start matching thematic ambient track when exploration starts; silence when not playing
@@ -224,13 +279,24 @@ export function WorldViewportHud({
 
   const handleCaptureScreenshot = async () => {
     let dataUrl: string | null = null;
-    const video = videoRef.current;
+    const explorerCanvas = explorerEngineRef.current?.getCanvasElement() ?? null;
+    const video = videoRef?.current ?? null;
     const canvas = document.createElement('canvas');
     canvas.width = 640;
     canvas.height = 360;
     const ctx = canvas.getContext('2d');
 
-    if (ctx && video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    if (ctx && explorerCanvas) {
+      if (moodPreset.cssFilter !== 'none') {
+        ctx.filter = moodPreset.cssFilter;
+      }
+      ctx.drawImage(explorerCanvas, 0, 0, canvas.width, canvas.height);
+      ctx.filter = 'none';
+      if (particleCanvasRef.current && activeParticleEffect !== 'off') {
+        ctx.drawImage(particleCanvasRef.current, 0, 0, canvas.width, canvas.height);
+      }
+      dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+    } else if (ctx && video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
       if (moodPreset.cssFilter !== 'none') {
         ctx.filter = moodPreset.cssFilter;
       }
@@ -279,6 +345,12 @@ export function WorldViewportHud({
     window.setTimeout(() => setCaptureFlash(false), 1200);
   };
 
+  const handleGenerateGameFromView = () => {
+    const capturedFrame =
+      explorerEngineRef.current?.captureFrameDataUrl() ?? lastCapturedViewRef.current;
+    onGenerate3DGame(capturedFrame);
+  };
+
   return (
     <div
       data-world-mood={moodPreset.id}
@@ -286,19 +358,31 @@ export function WorldViewportHud({
       data-motion-mode={motionState.mode}
       className="relative h-screen w-screen overflow-hidden bg-[#090B0E] text-[#F4F5F7]"
     >
-      {/* Live Genie 4 720p WebRTC Stream */}
-      <video
-        ref={videoRef}
-        data-testid="world-video"
-        autoPlay
-        playsInline
-        muted={isMuted}
+      {/* Interactive 3D World Explorer Canvas (Zero API Key) */}
+      <div
+        ref={explorerMountRef}
+        data-testid="world-explorer-canvas"
         style={{
           filter: videoFilter,
           transform: `scale(${motionState.scale})`,
         }}
-        className="h-full w-full object-cover transition-[filter,transform] duration-200 ease-out"
+        className="h-full w-full transition-[filter,transform] duration-200 ease-out"
       />
+
+      {videoRef && (
+        <video
+          ref={videoRef}
+          data-testid="world-video"
+          autoPlay
+          playsInline
+          muted={isMuted}
+          style={{
+            filter: videoFilter,
+            transform: `scale(${motionState.scale})`,
+          }}
+          className="pointer-events-none fixed inset-0 h-full w-full object-cover opacity-0 transition-[filter,transform] duration-200 ease-out"
+        />
+      )}
 
       {/* World Mood Color-Grading Tint Layer */}
       {moodPreset.overlayGradient && (
@@ -346,7 +430,7 @@ export function WorldViewportHud({
           )}
           <div className="relative z-10 w-full max-w-md rounded-xl border border-white/15 bg-[#11151B] p-6">
             <p className="font-mono text-xs text-[#E59A38]">
-              Preparing Live Session
+              Building 3D World
             </p>
             <h2 className="mt-2 font-display text-2xl font-bold text-[#F4F5F7]">
               {worldTitle}
@@ -359,7 +443,7 @@ export function WorldViewportHud({
             </div>
             <div className="mt-5 flex items-center justify-between">
               <span className="text-xs text-[#8F98A6]">
-                Negotiating 720p WebRTC stream
+                Sampling palette, terrain & scene landmarks
               </span>
               <button
                 type="button"
@@ -378,7 +462,7 @@ export function WorldViewportHud({
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
           {/* Top Perimeter Row */}
           <div className="relative flex flex-wrap items-start justify-between gap-3 lg:grid lg:grid-cols-[1fr_auto_1fr]">
-            {/* Top-left: World Title, 120s Cap Timer, Dynamic In-Game Time Clock & Relative Mini-Map */}
+            {/* Top-left: World Title, Elapsed Clock, Dynamic In-Game Time Clock & Relative Mini-Map */}
             <div className="order-1 flex flex-col items-start gap-2.5 lg:justify-self-start">
               <div className="pointer-events-auto rounded-lg border border-white/15 bg-[#090B0E]/80 px-4 py-2.5">
                 <div className="flex items-baseline gap-3">
@@ -386,7 +470,7 @@ export function WorldViewportHud({
                     {worldTitle}
                   </span>
                   <span className="font-mono text-sm font-semibold tabular-nums text-[#E59A38]">
-                    {formatSessionTimer(remainingSeconds)}
+                    {formatSessionTimer(elapsedSeconds)}
                   </span>
                 </div>
                 <div
@@ -497,7 +581,7 @@ export function WorldViewportHud({
                   tabIndex={-1}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    onGenerate3DGame();
+                    handleGenerateGameFromView();
                   }}
                   className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#E59A38]/55 bg-[#090B0E]/85 px-3.5 text-xs font-semibold text-[#F4F5F7] transition-colors hover:border-[#E59A38] hover:bg-[#191F28] whitespace-nowrap"
                 >
@@ -597,9 +681,19 @@ export function WorldViewportHud({
 
           {/* Bottom Perimeter Row */}
           <div className="flex flex-col items-stretch justify-between gap-4 lg:flex-row lg:items-end">
-            {/* Bottom-left: Tactile WASD + Look Cluster + Mid-Session Steer Input */}
-            <div className="pointer-events-auto flex flex-col gap-3 sm:flex-row sm:items-end">
-              <div className="flex items-end gap-4 rounded-lg border border-white/15 bg-[#090B0E]/82 p-3">
+            {/* Bottom-left: Collision readout + Tactile WASD + Look Cluster + Live Shift Bar */}
+            <div className="pointer-events-auto flex flex-col gap-2">
+              {explorerCollision && (
+                <div
+                  role="status"
+                  data-testid="explorer-collision-indicator"
+                  className="self-start rounded-md border border-[#E59A38]/55 bg-[#090B0E]/88 px-3 py-1 font-mono text-[11px] font-medium text-[#E59A38]"
+                >
+                  Collided with {explorerCollision}
+                </div>
+              )}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex items-end gap-4 rounded-lg border border-white/15 bg-[#090B0E]/82 p-3">
                 {/* Move WASD */}
                 <div className="flex flex-col items-center gap-1">
                   <KeyCap
@@ -699,6 +793,7 @@ export function WorldViewportHud({
                   <span>Shift</span>
                 </button>
               </form>
+              </div>
             </div>
 
             {/* Bottom-right: Quick Atmosphere Cues */}
@@ -749,24 +844,24 @@ export function WorldViewportHud({
                 <div className="flex items-center gap-3 text-amber-400">
                   <AlertTriangle className="h-5 w-5 shrink-0" />
                   <span className="text-sm font-semibold">
-                    Live Stream Unavailable
+                    Unable to Open World
                   </span>
                 </div>
                 <h2
                   id="session-modal-title"
                   className="mt-3 font-display text-2xl font-bold text-[#F4F5F7]"
                 >
-                  Could not start {worldTitle}
+                  Could not load {worldTitle}
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-[#C4CCD7]">
                   {errorMessage ||
-                    'Genie 4 requires a billing-enabled paid Gemini API key configured in Settings > Secrets.'}
+                    'Please check your scene description or reference image and try again.'}
                 </p>
               </>
             ) : (
               <>
                 <span className="font-mono text-xs text-[#E59A38]">
-                  Session Complete
+                  Exploration Complete
                 </span>
                 <h2
                   id="session-modal-title"
@@ -786,9 +881,9 @@ export function WorldViewportHud({
                     </div>
                   </div>
                   <div>
-                    <div className="text-xs text-[#8F98A6]">Session Limit</div>
-                    <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F4F5F7]">
-                      02:00
+                    <div className="text-xs text-[#8F98A6]">Mode</div>
+                    <div className="mt-1 font-mono text-xl font-semibold text-[#F4F5F7]">
+                      Free 3D
                     </div>
                   </div>
                 </div>
@@ -798,7 +893,7 @@ export function WorldViewportHud({
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={onGenerate3DGame}
+                onClick={handleGenerateGameFromView}
                 className="inline-flex items-center gap-2 rounded-lg bg-[#E59A38] px-5 py-2.5 font-display text-sm font-bold text-[#090B0E] transition-colors hover:bg-[#F0A849] whitespace-nowrap"
               >
                 <Gamepad2 className="h-4 w-4" />
